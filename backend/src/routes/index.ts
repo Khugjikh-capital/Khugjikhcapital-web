@@ -29,7 +29,10 @@ import {
   adminSiteSettingsRouter,
   publicSiteSettingsRouter,
 } from "../modules/site-settings/site-settings.routes.js";
-import { systemRouter } from "../modules/system/system.routes.js";
+import {
+  keepAliveRouter,
+  systemRouter,
+} from "../modules/system/system.routes.js";
 
 // ─── Public (website) ──────────────────────────────────
 const publicRouter = Router();
@@ -69,4 +72,5 @@ adminRouter.use("/documents", adminDocumentsRouter);
 export const apiRouter = Router();
 apiRouter.use("/admin", adminRouter);
 apiRouter.use("/cron", noStore, cronRouter);
+apiRouter.use("/cron", noStore, keepAliveRouter);
 apiRouter.use(publicRouter);
