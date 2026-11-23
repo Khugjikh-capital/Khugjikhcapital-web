@@ -76,7 +76,7 @@ export default function LogoUpload({
       </h2>
 
       <p className="mt-2 text-[12px] text-[#657487]">
-        PNG, JPG эсвэл WebP зураг оруулна. Дээд хэмжээ 5 MB.
+        PNG, JPG эсвэл WebP зураг оруулна. Дээд хэмжээ 4 MB.
       </p>
 
       <div className="mt-6 flex min-h-[130px] items-center justify-center rounded-[12px] border border-dashed border-[#CBD5E1] bg-[#F8FAFD] p-5">
@@ -108,7 +108,7 @@ export default function LogoUpload({
 
           if (
             selectedFile &&
-            (selectedFile.size > 5 * 1024 * 1024 ||
+            (selectedFile.size > 4 * 1024 * 1024 ||
               ![
                 "image/png",
                 "image/jpeg",
@@ -116,7 +116,7 @@ export default function LogoUpload({
               ].includes(selectedFile.type))
           ) {
             setFile(null);
-            setError("PNG, JPG, WebP төрлийн 5 MB-аас бага зураг сонгоно уу.");
+            setError("PNG, JPG, WebP төрлийн 4 MB-аас бага зураг сонгоно уу.");
             event.target.value = "";
             return;
           }

@@ -26,7 +26,7 @@ const EMPTY_FORM: FormValues = {
 };
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
-const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 4 * 1024 * 1024;
 
 const inputClass =
   "mt-2 w-full rounded-[10px] border border-[#E4EAF4] bg-white px-4 py-3 text-[11px] text-[#0D1216] outline-none transition-colors placeholder:text-[#A7ADAF] focus:border-[#003189] focus:ring-2 focus:ring-[#003189]/10";
@@ -560,7 +560,7 @@ function QrUpload({
               !IMAGE_TYPES.includes(selected.type))
           ) {
             selectFile(null);
-            setError("PNG, JPG, WebP төрлийн 5 MB-аас бага зураг сонгоно уу.");
+            setError("PNG, JPG, WebP төрлийн 4 MB-аас бага зураг сонгоно уу.");
             event.target.value = "";
             return;
           }

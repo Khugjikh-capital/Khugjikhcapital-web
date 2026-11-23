@@ -52,10 +52,10 @@ export default function EditNewsForm({ news }: Props) {
     setImageMessage("");
     setError("");
 
-    if (file && file.size > 5 * 1024 * 1024) {
+    if (file && file.size > 4 * 1024 * 1024) {
       setSelectedImage(null);
       event.target.value = "";
-      setError("Зургийн хэмжээ 5 MB-аас их байна.");
+      setError("Зургийн хэмжээ 4 MB-аас их байна.");
       return;
     }
 
@@ -274,7 +274,7 @@ export default function EditNewsForm({ news }: Props) {
           </button>
 
           <span className="text-[10px] text-[#657487]">
-            JPG, PNG, WebP · 5 MB хүртэл
+            JPG, PNG, WebP · 4 MB хүртэл
           </span>
         </div>
 

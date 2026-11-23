@@ -5,16 +5,24 @@ import { assertUuid, parseOrThrow } from "../../utils/validation.js";
 import {
   createApplicationSchema,
   updateStatusSchema,
+  uploadUrlsSchema,
 } from "./applications.schema.js";
 import * as service from "./applications.service.js";
 
 type IdParams = { id: string };
 
+/** Step 1: signed URLs so the browser uploads files straight to Storage. */
+export async function createUploadUrls(req: Request, res: Response) {
+  const input = parseOrThrow(uploadUrlsSchema, req.body);
+
+  res.status(201).json({ data: await service.createUploadUrls(input) });
+}
+
+/** Step 2: JSON-only submit referencing the uploaded files. */
 export async function create(req: Request, res: Response) {
   const input = parseOrThrow(createApplicationSchema, req.body);
-  const files = Array.isArray(req.files) ? req.files : [];
 
-  const data = await service.createApplication(input, files);
+  const data = await service.createApplication(input);
 
   res.status(201).json({ data, message: "Хүсэлт амжилттай илгээгдлээ." });
 }

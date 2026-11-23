@@ -3,9 +3,14 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { logger } from "../../config/logger.js";
 import { getAdminClient } from "../../config/supabase.js";
-import { MAX_DOCUMENTS } from "../../middleware/upload.js";
 import { checkDatabaseRateLimit } from "../../services/rate-limit.js";
 import { BUCKETS, removeFiles } from "../../services/storage.js";
+import {
+  createUploadTicket,
+  UPLOAD_TICKET_TTL_MS,
+  verifyUploadTicket,
+  type TicketFile,
+} from "../../services/upload-ticket.js";
 import {
   DOCUMENT_EXTENSIONS,
   hasValidSignature,
@@ -17,29 +22,37 @@ import {
   notFound,
   serviceUnavailable,
 } from "../../utils/http-error.js";
-import type { CreateApplicationInput } from "./applications.schema.js";
+import {
+  MAX_DOCUMENT_SIZE,
+  MAX_DOCUMENTS,
+  MAX_TOTAL_FILE_SIZE,
+  type CreateApplicationInput,
+  type UploadUrlsInput,
+} from "./applications.schema.js";
 
-const MAX_TOTAL_FILE_SIZE = 50 * 1024 * 1024;
 const DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
 
-type UploadedDocument = {
-  documentName: string;
-  file: Express.Multer.File;
-};
+/** Browser uploads land here first; moved under `<applicationId>/` on submit. */
+const PENDING_PREFIX = "pending";
+
+const EXPIRED_TICKET =
+  "Баримт бичгийн хугацаа дууссан байна. Хуудсыг дахин ачаалж, дахин илгээнэ үү.";
 
 // ─── Public: create ────────────────────────────────────
 
-async function assertWithinRateLimit(registerNumber: string) {
-  let result;
-
+async function rateLimitOrThrow(identifier: string, limit: number, windowSeconds: number) {
   try {
-    result = await checkDatabaseRateLimit(`register:${registerNumber}`, 5, 60);
+    return await checkDatabaseRateLimit(identifier, limit, windowSeconds);
   } catch (error) {
     logger.error({ err: error }, "Application rate limit error");
     throw serviceUnavailable(
       "Хүсэлтийг түр шалгах боломжгүй байна. Дараа дахин оролдоно уу."
     );
   }
+}
+
+async function assertWithinRateLimit(registerNumber: string) {
+  const result = await rateLimitOrThrow(`register:${registerNumber}`, 5, 60);
 
   if (!result.allowed) {
     throw new HttpError(
@@ -50,71 +63,20 @@ async function assertWithinRateLimit(registerNumber: string) {
   }
 }
 
-/** Matches uploaded files (`document-<index>`) to the product's required list. */
-function collectDocuments(
-  requiredDocuments: unknown,
-  files: Express.Multer.File[]
-): UploadedDocument[] {
-  const required = Array.isArray(requiredDocuments) ? requiredDocuments : [];
-
-  if (required.length > MAX_DOCUMENTS) {
-    throw badRequest("Шаардлагатай баримт бичгийн тоо хэтэрсэн байна.");
-  }
-
-  const byField = new Map(files.map((file) => [file.fieldname, file]));
-  const documents: UploadedDocument[] = [];
-  let totalSize = 0;
-
-  required.forEach((documentName, index) => {
-    if (typeof documentName !== "string") {
-      throw internal("Баримт бичгийн тохиргоо буруу байна.");
-    }
-
-    const file = byField.get(`document-${index}`);
-
-    if (!file || file.size === 0) {
-      throw badRequest(`"${documentName}" файлыг оруулна уу.`);
-    }
-
-    totalSize += file.size;
-
-    if (totalSize > MAX_TOTAL_FILE_SIZE) {
-      throw new HttpError(413, "Файлуудын нийт хэмжээ 50MB-аас их байна.");
-    }
-
-    if (!DOCUMENT_EXTENSIONS[file.mimetype]) {
-      throw badRequest(`"${documentName}" файл PDF, JPG эсвэл PNG байх ёстой.`);
-    }
-
-    if (!hasValidSignature(file.buffer, file.mimetype)) {
-      throw badRequest(`"${documentName}" файлын бодит төрөл буруу байна.`);
-    }
-
-    documents.push({ documentName, file });
-  });
-
-  return documents;
-}
-
-/** Turnstile, IP limit and body size are checked by middleware before upload. */
-export async function createApplication(
-  input: CreateApplicationInput,
-  files: Express.Multer.File[]
+/** Active product + amount/term limits + its required document list. */
+async function loadProduct(
+  supabase: SupabaseClient,
+  input: { loanType: string; amount: number; term: number }
 ) {
-  await assertWithinRateLimit(input.registerNumber);
-
-  const supabase = getAdminClient();
-
-  // 1. Loan product limits
-  const { data: product, error: productError } = await supabase
+  const { data: product, error } = await supabase
     .from("loan_products")
     .select("id,slug,documents,is_active,max_amount,max_term")
     .eq("slug", input.loanType)
     .eq("is_active", true)
     .maybeSingle();
 
-  if (productError) {
-    logger.error({ err: productError }, "Loan lookup error");
+  if (error) {
+    logger.error({ err: error }, "Loan lookup error");
     throw internal("Зээлийн мэдээллийг шалгаж чадсангүй.");
   }
 
@@ -132,6 +94,201 @@ export async function createApplication(
     throw badRequest(
       `Зээлийн хугацаа ${product.max_term} сараас их байж болохгүй.`
     );
+  }
+
+  const required: unknown[] = Array.isArray(product.documents) ? product.documents : [];
+
+  if (required.length > MAX_DOCUMENTS) {
+    throw badRequest("Шаардлагатай баримт бичгийн тоо хэтэрсэн байна.");
+  }
+
+  if (required.some((name) => typeof name !== "string")) {
+    throw internal("Баримт бичгийн тохиргоо буруу байна.");
+  }
+
+  return required as string[];
+}
+
+function sanitizeFileName(name: string, fallback: string) {
+  // eslint-disable-next-line no-control-regex
+  const clean = name.replace(/[\u0000-\u001f\u007f/\\]/g, "").trim();
+  return clean.slice(0, 255) || fallback;
+}
+
+/**
+ * Step 1 (Turnstile + IP limit already passed): validates the file list
+ * against the product and returns one signed upload URL per document.
+ * Files go browser → Supabase Storage directly, so no request to this API
+ * carries file bytes (Vercel rejects function bodies over 4.5 MB).
+ */
+export async function createUploadUrls(input: UploadUrlsInput) {
+  const supabase = getAdminClient();
+  const required = await loadProduct(supabase, input);
+
+  const byIndex = new Map(input.files.map((file) => [file.index, file]));
+
+  if (byIndex.size !== input.files.length || input.files.length !== required.length) {
+    throw badRequest("Шаардлагатай бүх баримт бичгийг хавсаргана уу.");
+  }
+
+  // Time prefix lets the cleanup job drop abandoned uploads by age.
+  const uploadId = `${Date.now()}-${randomUUID()}`;
+  const files: TicketFile[] = [];
+  let totalSize = 0;
+
+  required.forEach((documentName, index) => {
+    const file = byIndex.get(index);
+
+    if (!file || file.size === 0) {
+      throw badRequest(`"${documentName}" файлыг оруулна уу.`);
+    }
+
+    const extension = DOCUMENT_EXTENSIONS[file.type];
+
+    if (!extension) {
+      throw badRequest(`"${documentName}" файл PDF, JPG эсвэл PNG байх ёстой.`);
+    }
+
+    if (file.size > MAX_DOCUMENT_SIZE) {
+      throw new HttpError(413, `"${documentName}" файлын хэмжээ 10MB-аас их байна.`);
+    }
+
+    totalSize += file.size;
+
+    if (totalSize > MAX_TOTAL_FILE_SIZE) {
+      throw new HttpError(413, "Файлуудын нийт хэмжээ 50MB-аас их байна.");
+    }
+
+    files.push({
+      index,
+      path: `${PENDING_PREFIX}/${uploadId}/${index}-${randomUUID()}.${extension}`,
+      type: file.type,
+      size: file.size,
+      name: sanitizeFileName(file.name, `${documentName}.${extension}`),
+    });
+  });
+
+  const uploads = await Promise.all(
+    files.map(async (file) => {
+      const { data, error } = await supabase.storage
+        .from(BUCKETS.loanDocuments)
+        .createSignedUploadUrl(file.path);
+
+      if (error || !data) {
+        logger.error({ err: error, path: file.path }, "Signed upload URL error");
+        throw internal("Файл илгээх холбоос үүсгэж чадсангүй.");
+      }
+
+      return { index: file.index, path: data.path, token: data.token };
+    })
+  );
+
+  return {
+    uploadTicket: createUploadTicket({ id: uploadId, loanType: input.loanType, files }),
+    uploads,
+  };
+}
+
+/** Reads the first bytes of a stored object to check its magic number. */
+async function readFileHead(supabase: SupabaseClient, path: string) {
+  const { data, error } = await supabase.storage
+    .from(BUCKETS.loanDocuments)
+    .createSignedUrl(path, 60);
+
+  if (error || !data) throw error ?? new Error("No signed URL");
+
+  const response = await fetch(data.signedUrl, { headers: { Range: "bytes=0-15" } });
+
+  if (!response.ok) throw new Error(`Head fetch failed: ${response.status}`);
+
+  // If Range were ignored the whole file would stream; stop after 16 bytes.
+  const reader = response.body?.getReader();
+  const chunks: Buffer[] = [];
+  let length = 0;
+
+  while (reader && length < 16) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(Buffer.from(value));
+    length += value.length;
+  }
+
+  await reader?.cancel().catch(() => undefined);
+
+  return Buffer.concat(chunks).subarray(0, 16);
+}
+
+/** Confirms each ticket file was uploaded, fits the limits and is the declared type. */
+async function verifyUploadedFiles(
+  supabase: SupabaseClient,
+  files: TicketFile[],
+  required: string[]
+) {
+  const checked = await Promise.all(
+    files.map(async (file) => {
+      const documentName = required[file.index] ?? "Баримт";
+      const { data: info, error } = await supabase.storage
+        .from(BUCKETS.loanDocuments)
+        .info(file.path);
+
+      if (error || !info) {
+        throw badRequest(`"${documentName}" файл бүрэн илгээгдээгүй байна. Дахин оролдоно уу.`);
+      }
+
+      const size = Number(info.size ?? 0);
+
+      if (size === 0 || size > MAX_DOCUMENT_SIZE) {
+        throw badRequest(`"${documentName}" файлын хэмжээ буруу байна.`);
+      }
+
+      let head: Buffer;
+
+      try {
+        head = await readFileHead(supabase, file.path);
+      } catch (headError) {
+        logger.error({ err: headError, path: file.path }, "Uploaded file read error");
+        throw internal("Баримт бичгийг шалгах үед алдаа гарлаа.");
+      }
+
+      if (!hasValidSignature(head, file.type)) {
+        throw badRequest(`"${documentName}" файлын бодит төрөл буруу байна.`);
+      }
+
+      return { ...file, size, documentName };
+    })
+  );
+
+  if (checked.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_FILE_SIZE) {
+    throw new HttpError(413, "Файлуудын нийт хэмжээ 50MB-аас их байна.");
+  }
+
+  return checked.sort((a, b) => a.index - b.index);
+}
+
+/** Step 2: small JSON submit. Files are already in Storage (see createUploadUrls). */
+export async function createApplication(input: CreateApplicationInput) {
+  const ticket = verifyUploadTicket(input.uploadTicket);
+
+  if (!ticket) {
+    throw badRequest(EXPIRED_TICKET);
+  }
+
+  if (ticket.loanType !== input.loanType) {
+    throw badRequest("Зээлийн төрөл баримт бичигтэй таарахгүй байна.");
+  }
+
+  await assertWithinRateLimit(input.registerNumber);
+
+  const supabase = getAdminClient();
+
+  // 1. Loan product limits
+  const required = await loadProduct(supabase, input);
+
+  if (
+    ticket.files.length !== required.length ||
+    ticket.files.some((file) => file.index >= required.length)
+  ) {
+    throw badRequest(EXPIRED_TICKET);
   }
 
   // 2. Duplicate submission guard
@@ -156,10 +313,21 @@ export async function createApplication(
     );
   }
 
-  // 3. Required documents
-  const documents = collectDocuments(product.documents, files);
+  // 3. Uploaded documents
+  const documents = await verifyUploadedFiles(supabase, ticket.files, required);
 
-  // 4. Persist application
+  // 4. One application per ticket — the ticket stands in for Turnstile.
+  const ticketUse = await rateLimitOrThrow(
+    `upload-ticket:${ticket.id}`,
+    1,
+    Math.ceil(UPLOAD_TICKET_TTL_MS / 1000)
+  );
+
+  if (!ticketUse.allowed) {
+    throw badRequest("Энэ хүсэлт аль хэдийн илгээгдсэн байна.");
+  }
+
+  // 5. Persist application
   const { data: application, error: insertError } = await supabase
     .from("loan_applications")
     .insert({
@@ -181,29 +349,29 @@ export async function createApplication(
     throw internal("Хүсэлтийг хадгалж чадсангүй.");
   }
 
-  // 5. Upload documents (rollback everything on failure)
-  const uploadedPaths: string[] = [];
+  // 6. Move documents under the application folder (rollback on failure)
+  const movedPaths: string[] = [];
 
   try {
-    for (const { documentName, file } of documents) {
-      const path = `${application.id}/${randomUUID()}.${DOCUMENT_EXTENSIONS[file.mimetype]}`;
+    for (const document of documents) {
+      const path = `${application.id}/${randomUUID()}.${DOCUMENT_EXTENSIONS[document.type]}`;
 
-      const { error: uploadError } = await supabase.storage
+      const { error: moveError } = await supabase.storage
         .from(BUCKETS.loanDocuments)
-        .upload(path, file.buffer, { contentType: file.mimetype, upsert: false });
+        .move(document.path, path);
 
-      if (uploadError) throw uploadError;
-      uploadedPaths.push(path);
+      if (moveError) throw moveError;
+      movedPaths.push(path);
 
       const { error: documentError } = await supabase
         .from("application_documents")
         .insert({
           application_id: application.id,
-          document_name: documentName,
+          document_name: document.documentName,
           file_path: path,
-          file_name: file.originalname,
-          file_type: file.mimetype,
-          file_size: file.size,
+          file_name: document.name,
+          file_type: document.type,
+          file_size: document.size,
         });
 
       if (documentError) throw documentError;
@@ -211,7 +379,10 @@ export async function createApplication(
   } catch (error) {
     logger.error({ err: error }, "Document processing error");
 
-    await removeFiles(supabase, BUCKETS.loanDocuments, uploadedPaths);
+    await removeFiles(supabase, BUCKETS.loanDocuments, [
+      ...movedPaths,
+      ...documents.map((document) => document.path),
+    ]);
     const { error: cleanupError } = await supabase
       .from("loan_applications")
       .delete()
@@ -225,6 +396,39 @@ export async function createApplication(
   }
 
   return { applicationId: application.id as string };
+}
+
+/**
+ * Deletes browser uploads that never became an application (abandoned
+ * forms, failed submits). Run from the daily keep-alive cron.
+ */
+export async function cleanupPendingUploads(maxAgeMs = 24 * 60 * 60 * 1000) {
+  const supabase = getAdminClient();
+  const bucket = supabase.storage.from(BUCKETS.loanDocuments);
+  const cutoff = Date.now() - maxAgeMs;
+  let removed = 0;
+
+  const { data: folders, error } = await bucket.list(PENDING_PREFIX, { limit: 1000 });
+
+  if (error) {
+    logger.error({ err: error }, "Pending uploads list error");
+    return { removed };
+  }
+
+  for (const folder of folders ?? []) {
+    const createdAt = Number(folder.name.split("-")[0]);
+
+    if (!Number.isFinite(createdAt) || createdAt > cutoff) continue;
+
+    const prefix = `${PENDING_PREFIX}/${folder.name}`;
+    const { data: files } = await bucket.list(prefix, { limit: 100 });
+    const paths = (files ?? []).map((file) => `${prefix}/${file.name}`);
+
+    await removeFiles(supabase, BUCKETS.loanDocuments, paths);
+    removed += paths.length;
+  }
+
+  return { removed };
 }
 
 // ─── Admin ─────────────────────────────────────────────

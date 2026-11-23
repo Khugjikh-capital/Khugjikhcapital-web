@@ -27,8 +27,8 @@ export default function NewsForm() {
 
       const image = formData.get("image");
 
-      if (image instanceof File && image.size > 5 * 1024 * 1024) {
-        throw new Error("Зургийн хэмжээ 5 MB-аас их байна.");
+      if (image instanceof File && image.size > 4 * 1024 * 1024) {
+        throw new Error("Зургийн хэмжээ 4 MB-аас их байна.");
       }
 
       const result = await adminApi<{ id: string }>("/news/company", { method: "POST", body: formData });
@@ -132,7 +132,7 @@ export default function NewsForm() {
           className={`${inputClass} file:mr-4 file:rounded-md file:border-0 file:bg-[#EDF3FC] file:px-4 file:py-2 file:text-brand-blue`}
         />
         <p className="mt-2 text-[10px] text-[#657487]">
-          JPG, PNG, WebP — хамгийн ихдээ 5 MB
+          JPG, PNG, WebP — хамгийн ихдээ 4 MB
         </p>
       </div>
 

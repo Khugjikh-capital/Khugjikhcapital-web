@@ -10,7 +10,7 @@ type Props = {
   initialImageUrl?: string | null;
 };
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_FILE_SIZE = 4 * 1024 * 1024;
 
 const ALLOWED_TYPES = [
   "image/png",
@@ -70,7 +70,7 @@ export default function HeroImageUpload({
       selectedFile.size === 0 ||
       selectedFile.size > MAX_FILE_SIZE
     ) {
-      setError("Зургийн хэмжээ 5 MB-аас ихгүй байна.");
+      setError("Зургийн хэмжээ 4 MB-аас ихгүй байна.");
       setFile(null);
       event.target.value = "";
       return;
@@ -123,7 +123,7 @@ export default function HeroImageUpload({
 
         <p className="mt-2 text-[12px] leading-5 text-[#657487]">
           Нүүр хуудасны үндсэн зургийг солих боломжтой.
-          JPG, PNG, WebP форматтай, 5 MB-аас бага зураг оруулна.
+          JPG, PNG, WebP форматтай, 4 MB-аас бага зураг оруулна.
         </p>
       </div>
 

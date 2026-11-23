@@ -49,4 +49,5 @@ export const DOCUMENT_EXTENSIONS: Record<string, string> = {
   "image/png": "png",
 };
 
-export const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+// Kept under Vercel's 4.5 MB function body limit (multipart overhead included).
+export const MAX_IMAGE_SIZE = 4 * 1024 * 1024;

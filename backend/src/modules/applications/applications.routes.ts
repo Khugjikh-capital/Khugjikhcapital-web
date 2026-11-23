@@ -1,27 +1,24 @@
 import { Router } from "express";
 
 import {
-  limitApplicationBodySize,
   limitApplicationsByIp,
-  limitConcurrentUploads,
   requireTurnstile,
 } from "../../middleware/application-guard.js";
 import { noStore } from "../../middleware/cache.js";
-import { documentUpload } from "../../middleware/upload.js";
 import * as controller from "./applications.controller.js";
 
 export const publicApplicationsRouter = Router();
-// Every check runs before multer reads files into memory.
+// Step 1: IP limit + Turnstile, then signed upload URLs. File bytes go
+// browser → Supabase Storage, never through this API (Vercel 4.5 MB cap).
 publicApplicationsRouter.post(
-  "/",
+  "/upload-urls",
   noStore,
-  limitApplicationBodySize,
   limitApplicationsByIp,
   requireTurnstile,
-  limitConcurrentUploads,
-  documentUpload.any(),
-  controller.create
+  controller.createUploadUrls
 );
+// Step 2: small JSON body; the signed upload ticket proves step 1 passed.
+publicApplicationsRouter.post("/", noStore, controller.create);
 
 export const adminApplicationsRouter = Router();
 adminApplicationsRouter.get("/", controller.list);

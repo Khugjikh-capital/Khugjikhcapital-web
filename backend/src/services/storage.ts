@@ -26,7 +26,7 @@ export function validateImage(
 
   if (!IMAGE_EXTENSIONS[file.mimetype] || file.size > MAX_IMAGE_SIZE) {
     throw badRequest(
-      "Зөвхөн JPG, PNG, WebP форматтай, 5 MB хүртэлх зураг оруулна."
+      "Зөвхөн JPG, PNG, WebP форматтай, 4 MB хүртэлх зураг оруулна."
     );
   }
 

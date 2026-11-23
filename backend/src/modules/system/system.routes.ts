@@ -3,6 +3,7 @@ import { Router } from "express";
 import { getAdminClient } from "../../config/supabase.js";
 import { noStore } from "../../middleware/cache.js";
 import { requireCronSecret } from "../../middleware/cron-auth.js";
+import { cleanupPendingUploads } from "../applications/applications.service.js";
 
 export const systemRouter = Router();
 
@@ -25,7 +26,15 @@ keepAliveRouter.get("/keep-alive", async (_req, res) => {
     return;
   }
 
-  res.json({ data: { ok: true, at: new Date().toISOString() } });
+  // Piggyback: drop loan-document uploads abandoned for over a day.
+  const cleanup = await cleanupPendingUploads().catch((cleanupError) => {
+    console.error("Pending upload cleanup failed:", cleanupError);
+    return { removed: 0 };
+  });
+
+  res.json({
+    data: { ok: true, at: new Date().toISOString(), removedUploads: cleanup.removed },
+  });
 });
 
 systemRouter.get("/health", noStore, (_req, res) => {

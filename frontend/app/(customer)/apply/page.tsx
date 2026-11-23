@@ -11,6 +11,11 @@ import { useSearchParams } from "next/navigation";
 import Script from "next/script";
 import LegalConsentModal from "@/components/apply/LegalConsentModal";
 import { api } from "@/lib/api/client";
+import {
+  collectDocuments,
+  submitApplication,
+  validateDocuments,
+} from "@/lib/api/application-upload";
 
 declare global {
   interface Window {
@@ -123,7 +128,19 @@ function ApplyPageContent() {
     }
 
     // Формын мэдээлэл болон хавсаргасан файлуудыг хадгална.
-    pendingFormData.current = new FormData(e.currentTarget);
+    const formData = new FormData(e.currentTarget);
+
+    const fileError = validateDocuments(
+      collectDocuments(formData, requiredDocuments.length),
+      requiredDocuments
+    );
+
+    if (fileError) {
+      alert(fileError);
+      return;
+    }
+
+    pendingFormData.current = formData;
 
     setTermsAccepted(false);
     setPrivacyAccepted(false);
@@ -153,18 +170,29 @@ function ApplyPageContent() {
     setSubmitting(true);
 
     const formData = pendingFormData.current;
-    formData.delete("turnstileToken");
-    // Sent as a header so the API can verify it before reading the files.
-    formData.delete("cf-turnstile-response");
+    const files = collectDocuments(formData, requiredDocuments.length);
+    // Text fields only — files go straight to Storage via signed URLs.
+    const fields: Record<string, string> = {};
+
+    for (const [key, value] of formData.entries()) {
+      if (
+        typeof value === "string" &&
+        !key.startsWith("document-") &&
+        key !== "turnstileToken" &&
+        key !== "cf-turnstile-response"
+      ) {
+        fields[key] = value;
+      }
+    }
 
     try {
-      const result = await api<{ applicationId: string }>("/applications", {
-        method: "POST",
-        body: formData,
-        headers: { "X-Turnstile-Token": turnstileToken },
+      const result = await submitApplication({
+        fields,
+        files,
+        turnstileToken,
       });
 
-      if (result.error !== null) {
+      if (!result.ok) {
         console.error("Application API error:", result.error);
 
         setTurnstileToken("");
@@ -549,7 +577,7 @@ function ApplyPageContent() {
                           <p className="mt-4 text-[11px] leading-6 text-[#657487]">
                             Сонгосон зээлийн бүтээгдэхүүнд
                             шаардлагатай материалыг хавсаргана уу.
-                            PDF, JPG, PNG файл оруулах боломжтой.
+                            PDF, JPG, PNG файл оруулах боломжтой (нэг файл 10 MB хүртэл).
                           </p>
 
                           <div className="mt-6 space-y-4">
