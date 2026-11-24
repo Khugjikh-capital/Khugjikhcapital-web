@@ -5,6 +5,10 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: process.env.NEXT_PUBLIC_SITE_URL
+    ? new URL(process.env.NEXT_PUBLIC_SITE_URL)
+    : undefined,
+
   title: {
     default: "Хөгжих Капитал ББСБ",
     template: "%s | Хөгжих Капитал ББСБ",

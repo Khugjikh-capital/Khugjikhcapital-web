@@ -38,6 +38,10 @@ export const metadata: Metadata = {
       "Таны хэрэгцээнд нийцсэн санхүүгийн шийдэл.",
     siteName: "Хөгжих Капитал ББСБ",
   },
+
+  twitter: {
+    card: "summary_large_image",
+  },
 };
 
 export default function CustomerLayout({
